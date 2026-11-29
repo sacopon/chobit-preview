@@ -24,7 +24,7 @@ jobs:
 
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
 
     env:
       SITE_DIR: ${{ github.workspace }}/.pages-site
@@ -63,8 +63,48 @@ jobs:
           python3 .github/scripts/sync_pages.py \
             --site-dir "${SITE_DIR}"
 
+      - name: Configure GitHub Pages
+        if: >
+          steps.sync.outputs.changed == 'true' ||
+          github.event_name == 'workflow_dispatch'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload GitHub Pages artifact
+        if: >
+          steps.sync.outputs.changed == 'true' ||
+          github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ env.SITE_DIR }}
+          retention-days: 1
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        continue-on-error: true
+        if: >
+          steps.sync.outputs.changed == 'true' ||
+          github.event_name == 'workflow_dispatch'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      # actions/deploy-pages v5.0.1 can look for the artifact before it becomes
+      # visible right after the upload (see actions/deploy-pages#455). Wait and
+      # retry once instead of failing the whole sync.
+      - name: Wait before retrying the deployment
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Retry deploying GitHub Pages
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
       - name: Save current Pages snapshot
-        if: steps.sync.outputs.changed == 'true'
+        # Save the snapshot only after the deployment has succeeded. If it fails,
+        # the next scheduled run still sees the change and deploys again.
+        if: >
+          steps.sync.outputs.changed == 'true' &&
+          (steps.deployment.outcome == 'success' ||
+           steps.deployment_retry.outcome == 'success')
         env:
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
@@ -107,25 +147,3 @@ jobs:
               origin \
               "${commit_oid}:${STATE_REF}"
           fi
-
-      - name: Configure GitHub Pages
-        if: >
-          steps.sync.outputs.changed == 'true' ||
-          github.event_name == 'workflow_dispatch'
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-
-      - name: Upload GitHub Pages artifact
-        if: >
-          steps.sync.outputs.changed == 'true' ||
-          github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ env.SITE_DIR }}
-          retention-days: 1
-
-      - name: Deploy GitHub Pages
-        id: deployment
-        if: >
-          steps.sync.outputs.changed == 'true' ||
-          github.event_name == 'workflow_dispatch'
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
